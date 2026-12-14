@@ -1,0 +1,529 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Check,
+  Download,
+  FileText,
+  Mic,
+  RotateCcw,
+} from "lucide-react";
+import { AudioUploadCard } from "@/components/AudioUploadCard";
+import { SummaryPanel } from "@/components/SummaryPanel";
+import { TranscriptPanel } from "@/components/TranscriptPanel";
+import {
+  buildMarkdownReport,
+  formatTimestamp,
+  SAMPLE_MEETING_UTTERANCES,
+} from "@/lib/transcript";
+import type {
+  HealthStatus,
+  MeetingAnalysis,
+  TranscribeResponse,
+  Utterance,
+} from "@/lib/types";
+
+type PipelineStage = "idle" | "transcribing" | "summarizing" | "done" | "error";
+
+export function MeetingWorkspace() {
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [audioPreviewUrl, setAudioPreviewUrl] = useState<string | null>(null);
+  const [languageCode, setLanguageCode] = useState("auto");
+  const [numSpeakers, setNumSpeakers] = useState("");
+  const [meetingContext, setMeetingContext] = useState("");
+
+  const [stage, setStage] = useState<PipelineStage>("idle");
+  const [statusMessage, setStatusMessage] = useState("");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [transcriptData, setTranscriptData] = useState<TranscribeResponse | null>(
+    null,
+  );
+  const [analysis, setAnalysis] = useState<MeetingAnalysis | null>(null);
+  const [speakerMap, setSpeakerMap] = useState<Record<string, string>>({});
+  const [isRegenerating, setIsRegenerating] = useState(false);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
+  const [activeTime, setActiveTime] = useState(0);
+  const [copiedMarkdown, setCopiedMarkdown] = useState(false);
+
+  useEffect(() => {
+    fetch("/api/health")
+      .then((res) => res.json())
+      .then((data: HealthStatus) => setHealth(data))
+      .catch(() => setHealth(null));
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+      }
+    };
+  }, []);
+
+  const handleFileSelect = (file: File | null) => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setSelectedFile(file);
+    if (file) {
+      const nextUrl = URL.createObjectURL(file);
+      previewUrlRef.current = nextUrl;
+      setAudioPreviewUrl(nextUrl);
+    } else {
+      setAudioPreviewUrl(null);
+    }
+  };
+
+  const applyInitialSpeakerMap = (
+    utterances: Utterance[],
+    elevenLabsNames: Record<string, string>,
+    geminiAnalysis: MeetingAnalysis,
+  ) => {
+    const nextMap: Record<string, string> = {};
+    for (const u of utterances) {
+      if (!nextMap[u.speakerId]) {
+        nextMap[u.speakerId] = elevenLabsNames[u.speakerId] || u.speakerLabel;
+      }
+    }
+    for (const alias of geminiAnalysis.speakerAliases) {
+      if (alias.speakerId && alias.suggestedName && !elevenLabsNames[alias.speakerId]) {
+        nextMap[alias.speakerId] = alias.suggestedName;
+      }
+    }
+    setSpeakerMap(nextMap);
+  };
+
+  const callSummarizeApi = async (
+    utterances: Utterance[],
+    fullText: string,
+    currentMap: Record<string, string>,
+  ): Promise<MeetingAnalysis> => {
+    const res = await fetch("/api/summarize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        utterances,
+        fullText,
+        meetingContext,
+        speakerMap: currentMap,
+      }),
+    });
+
+    const data = (await res.json()) as MeetingAnalysis & { error?: string };
+    if (!res.ok) {
+      throw new Error(data.error || "會議摘要生成失敗");
+    }
+    return data;
+  };
+
+  const handleProcessAudio = async () => {
+    if (!selectedFile) return;
+    setErrorMessage(null);
+    setStage("transcribing");
+    setStatusMessage("步驟 1/2：正在上傳音檔並透過 ElevenLabs Scribe 轉錄逐字稿...");
+
+    try {
+      const formData = new FormData();
+      formData.append("file", selectedFile);
+      formData.append("languageCode", languageCode);
+      if (numSpeakers) formData.append("numSpeakers", numSpeakers);
+
+      const sttRes = await fetch("/api/transcribe", {
+        method: "POST",
+        body: formData,
+      });
+
+      const sttData = (await sttRes.json()) as TranscribeResponse & {
+        error?: string;
+      };
+      if (!sttRes.ok) {
+        throw new Error(sttData.error || "語音轉文字失敗");
+      }
+
+      setTranscriptData(sttData);
+      setStage("summarizing");
+      setStatusMessage("步驟 2/2：正在使用 Google Gemini 整理會議摘要與待辦事項...");
+
+      const geminiData = await callSummarizeApi(
+        sttData.utterances,
+        sttData.text,
+        sttData.speakerNames,
+      );
+
+      setAnalysis(geminiData);
+      applyInitialSpeakerMap(sttData.utterances, sttData.speakerNames, geminiData);
+      setStage("done");
+      setStatusMessage("處理完成！已產出逐字稿、會議摘要與待辦事項。");
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "處理過程發生未預期錯誤。";
+      setErrorMessage(message);
+      setStage("error");
+      setStatusMessage("");
+    }
+  };
+
+  const handleRunSample = async () => {
+    setErrorMessage(null);
+    handleFileSelect(null);
+    const sampleTranscript: TranscribeResponse = {
+      languageCode: "zh",
+      languageProbability: 0.99,
+      audioDurationSecs: 90,
+      text: SAMPLE_MEETING_UTTERANCES.map((u) => u.text).join("\n"),
+      utterances: SAMPLE_MEETING_UTTERANCES,
+      speakerNames: {},
+    };
+
+    setTranscriptData(sampleTranscript);
+    setStage("summarizing");
+    setStatusMessage("正在使用 Google Gemini 分析範例會議逐字稿...");
+
+    try {
+      const geminiData = await callSummarizeApi(
+        sampleTranscript.utterances,
+        sampleTranscript.text,
+        {},
+      );
+      setAnalysis(geminiData);
+      applyInitialSpeakerMap(sampleTranscript.utterances, {}, geminiData);
+      setStage("done");
+      setStatusMessage("範例會議摘要已完成！");
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "呼叫 Gemini API 失敗。";
+      setErrorMessage(message);
+      setStage("error");
+      setStatusMessage("");
+    }
+  };
+
+  const handleRegenerateSummary = async () => {
+    if (!transcriptData) return;
+    setIsRegenerating(true);
+    setErrorMessage(null);
+
+    try {
+      const geminiData = await callSummarizeApi(
+        transcriptData.utterances,
+        transcriptData.text,
+        speakerMap,
+      );
+      setAnalysis(geminiData);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "重新生成摘要失敗。";
+      setErrorMessage(message);
+    } finally {
+      setIsRegenerating(false);
+    }
+  };
+
+  const handleRenameSpeaker = (speakerId: string, newName: string) => {
+    const previousName = speakerMap[speakerId];
+    setSpeakerMap((prev) => ({ ...prev, [speakerId]: newName }));
+    if (analysis && previousName) {
+      setAnalysis({
+        ...analysis,
+        actionItems: analysis.actionItems.map((item) =>
+          item.owner === previousName || item.owner === speakerId
+            ? { ...item, owner: newName }
+            : item,
+        ),
+      });
+    }
+  };
+
+  const handleSeekAudio = (seconds: number) => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.currentTime = seconds;
+    el.play().catch(() => {});
+  };
+
+  const handleToggleActionItem = (id: string) => {
+    if (!analysis) return;
+    setAnalysis({
+      ...analysis,
+      actionItems: analysis.actionItems.map((item) =>
+        item.id === id ? { ...item, completed: !item.completed } : item,
+      ),
+    });
+  };
+
+  const handleAddActionItem = (
+    task: string,
+    owner: string,
+    dueDate: string | null,
+  ) => {
+    if (!analysis) return;
+    setAnalysis({
+      ...analysis,
+      actionItems: [
+        ...analysis.actionItems,
+        {
+          id: `manual-${Date.now()}`,
+          task,
+          owner,
+          dueDate,
+          priority: "medium",
+          completed: false,
+        },
+      ],
+    });
+  };
+
+  const handleDownloadMarkdown = () => {
+    if (!analysis || !transcriptData) return;
+    const md = buildMarkdownReport(analysis, transcriptData.utterances, speakerMap);
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${analysis.title || "meeting-notes"}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopyMarkdown = async () => {
+    if (!analysis || !transcriptData) return;
+    const md = buildMarkdownReport(analysis, transcriptData.utterances, speakerMap);
+    await navigator.clipboard.writeText(md);
+    setCopiedMarkdown(true);
+    setTimeout(() => setCopiedMarkdown(false), 2000);
+  };
+
+  const handleReset = () => {
+    setStage("idle");
+    setTranscriptData(null);
+    setAnalysis(null);
+    setSpeakerMap({});
+    setErrorMessage(null);
+    setStatusMessage("");
+    setActiveTime(0);
+  };
+
+  const isProcessing = stage === "transcribing" || stage === "summarizing";
+  const progressValue =
+    stage === "transcribing" ? undefined : stage === "summarizing" ? 72 : 100;
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      {/* Header */}
+      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/85 backdrop-blur-md dark:border-slate-800 dark:bg-slate-950/85">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
+              <Mic className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold tracking-tight sm:text-lg">
+                VibeMeet
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                ElevenLabs Scribe + Google Gemini 會議紀要工具
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {health && (
+              <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs dark:border-slate-800 dark:bg-slate-900">
+                <span className="inline-flex items-center gap-1">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      health.hasElevenLabsKey ? "bg-emerald-500" : "bg-amber-500"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  ElevenLabs
+                </span>
+                <span className="text-slate-300 dark:text-slate-700">|</span>
+                <span className="inline-flex items-center gap-1">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      health.hasGeminiKey ? "bg-emerald-500" : "bg-amber-500"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  Gemini
+                </span>
+              </div>
+            )}
+
+            {analysis && transcriptData && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleCopyMarkdown}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  {copiedMarkdown ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+                      已複製 Markdown
+                    </>
+                  ) : (
+                    <>
+                      <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                      複製 Markdown
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadMarkdown}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  匯出 .md
+                </button>
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  新會議
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
+        {/* Missing API Key Warning */}
+        {health && (!health.hasElevenLabsKey || !health.hasGeminiKey) && (
+          <div
+            role="alert"
+            className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
+          >
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">尚未完成 API Key 設定</p>
+              <p className="mt-0.5 text-xs leading-relaxed opacity-90">
+                請編輯專案根目錄的 <code className="rounded bg-amber-200/60 px-1 py-0.5 font-mono dark:bg-amber-900/60">.env.local</code>，填入{" "}
+                {!health.hasElevenLabsKey && <code>ELEVENLABS_API_KEY</code>}
+                {!health.hasElevenLabsKey && !health.hasGeminiKey && " 與 "}
+                {!health.hasGeminiKey && <code>GEMINI_API_KEY</code>}
+                ，儲存後重新啟動 <code className="rounded bg-amber-200/60 px-1 py-0.5 font-mono dark:bg-amber-900/60">npm run dev</code>。
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Error Alert */}
+        {errorMessage && (
+          <div
+            role="alert"
+            className="flex items-start gap-3 rounded-xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-900 dark:border-rose-800/70 dark:bg-rose-950/40 dark:text-rose-200"
+          >
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">處理失敗</p>
+              <p className="mt-0.5 text-xs leading-relaxed">{errorMessage}</p>
+            </div>
+          </div>
+        )}
+
+        {/* Progress Banner */}
+        {isProcessing && (
+          <div className="rounded-2xl border border-indigo-200 bg-white p-5 shadow-xs dark:border-indigo-900/60 dark:bg-slate-900">
+            <div className="mb-2 flex items-center justify-between text-sm font-medium">
+              <span role="status" aria-live="polite">
+                {statusMessage}
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                {stage === "transcribing" ? "語音辨識中" : "AI 整理中"}
+              </span>
+            </div>
+            <progress
+              className="vibe-progress"
+              aria-label="會議音檔處理進度"
+              max={100}
+              {...(progressValue !== undefined ? { value: progressValue } : {})}
+            />
+          </div>
+        )}
+
+        {/* Upload view when no results yet */}
+        {!analysis && (
+          <AudioUploadCard
+            selectedFile={selectedFile}
+            audioPreviewUrl={audioPreviewUrl}
+            languageCode={languageCode}
+            numSpeakers={numSpeakers}
+            meetingContext={meetingContext}
+            isProcessing={isProcessing}
+            canRunSample={Boolean(health?.hasGeminiKey ?? true)}
+            onFileSelect={handleFileSelect}
+            onLanguageChange={setLanguageCode}
+            onNumSpeakersChange={setNumSpeakers}
+            onMeetingContextChange={setMeetingContext}
+            onSubmit={handleProcessAudio}
+            onRunSample={handleRunSample}
+          />
+        )}
+
+        {/* Results workspace */}
+        {analysis && transcriptData && (
+          <div className="space-y-6">
+            {/* Sticky Audio Player & Metadata Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900/90">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-400">
+                <span className="rounded-md bg-slate-100 px-2.5 py-1 font-medium text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                  偵測語言：{transcriptData.languageCode}
+                </span>
+                {typeof transcriptData.audioDurationSecs === "number" && (
+                  <span className="rounded-md bg-slate-100 px-2.5 py-1 font-medium text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                    音訊長度：{formatTimestamp(transcriptData.audioDurationSecs)}
+                  </span>
+                )}
+              </div>
+
+              {audioPreviewUrl && (
+                <audio
+                  ref={audioRef}
+                  controls
+                  src={audioPreviewUrl}
+                  onTimeUpdate={(e) => setActiveTime(e.currentTarget.currentTime)}
+                  className="h-10 w-full max-w-md"
+                />
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+              <div className="lg:col-span-6">
+                <TranscriptPanel
+                  utterances={transcriptData.utterances}
+                  speakerMap={speakerMap}
+                  activeTime={activeTime}
+                  hasAudio={Boolean(audioPreviewUrl)}
+                  onSeekAudio={handleSeekAudio}
+                  onRenameSpeaker={handleRenameSpeaker}
+                />
+              </div>
+              <div className="lg:col-span-6">
+                <SummaryPanel
+                  analysis={analysis}
+                  speakerMap={speakerMap}
+                  isRegenerating={isRegenerating}
+                  onToggleActionItem={handleToggleActionItem}
+                  onAddActionItem={handleAddActionItem}
+                  onRegenerate={handleRegenerateSummary}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
