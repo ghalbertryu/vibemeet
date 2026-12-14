@@ -5,18 +5,24 @@ import {
   Calendar,
   ChevronRight,
   Clock,
+  Cloud,
   FolderOpen,
+  HardDrive,
   ListChecks,
+  Loader2,
   Search,
   Trash2,
   Users,
 } from "lucide-react";
 import { formatTimestamp } from "@/lib/transcript";
-import type { MeetingRecord } from "@/lib/types";
+import type { MeetingSummaryItem } from "@/lib/types";
 
 interface RecentMeetingsPanelProps {
-  records: MeetingRecord[];
-  onSelectRecord: (record: MeetingRecord) => void;
+  records: MeetingSummaryItem[];
+  isCloudSynced: boolean;
+  isLoadingList?: boolean;
+  openingRecordId?: string | null;
+  onSelectRecord: (record: MeetingSummaryItem) => void;
   onDeleteRecord: (id: string) => void;
 }
 
@@ -37,6 +43,9 @@ function formatRecordDate(isoString: string): string {
 
 export function RecentMeetingsPanel({
   records,
+  isCloudSynced,
+  isLoadingList = false,
+  openingRecordId = null,
   onSelectRecord,
   onDeleteRecord,
 }: RecentMeetingsPanelProps) {
@@ -71,9 +80,30 @@ export function RecentMeetingsPanel({
               點擊任一紀錄即可重新檢視逐字稿與待辦清單
             </p>
           </div>
-          <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-            {records.length}
-          </span>
+          <div className="flex items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                isCloudSynced
+                  ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+              }`}
+            >
+              {isCloudSynced ? (
+                <>
+                  <Cloud className="h-3 w-3" aria-hidden="true" />
+                  雲端
+                </>
+              ) : (
+                <>
+                  <HardDrive className="h-3 w-3" aria-hidden="true" />
+                  本機
+                </>
+              )}
+            </span>
+            <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+              {records.length}
+            </span>
+          </div>
         </div>
 
         {records.length > 0 && (
@@ -98,7 +128,12 @@ export function RecentMeetingsPanel({
       </div>
 
       <div className="flex-1 overflow-y-auto p-3">
-        {records.length === 0 ? (
+        {isLoadingList ? (
+          <div className="flex flex-col items-center justify-center gap-2 px-4 py-14 text-center text-xs text-slate-500 dark:text-slate-400">
+            <Loader2 className="h-5 w-5 animate-spin text-indigo-500" aria-hidden="true" />
+            <span>正在載入您的雲端會議紀錄...</span>
+          </div>
+        ) : records.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-4 py-14 text-center">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500">
               <FolderOpen className="h-6 w-6" aria-hidden="true" />
@@ -117,13 +152,12 @@ export function RecentMeetingsPanel({
         ) : (
           <ul className="space-y-2">
             {filteredRecords.map((record) => {
-              const speakerCount = new Set(
-                record.transcript.utterances.map((u) => u.speakerId),
-              ).size;
+              const speakerCount = record.speakerCount;
               const totalTasks = record.analysis.actionItems.length;
               const doneTasks = record.analysis.actionItems.filter(
                 (i) => i.completed,
               ).length;
+              const isOpening = openingRecordId === record.id;
 
               return (
                 <li
@@ -132,17 +166,25 @@ export function RecentMeetingsPanel({
                 >
                   <button
                     type="button"
+                    disabled={isOpening}
                     onClick={() => onSelectRecord(record)}
-                    className="flex min-w-0 flex-1 flex-col items-start p-3.5 text-left focus-visible:rounded-xl focus-visible:outline-2 focus-visible:outline-indigo-500"
+                    className="flex min-w-0 flex-1 flex-col items-start p-3.5 text-left focus-visible:rounded-xl focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:opacity-60"
                   >
                     <div className="flex w-full items-center justify-between gap-2">
                       <span className="truncate text-sm font-semibold text-slate-900 group-hover:text-indigo-700 dark:text-slate-100 dark:group-hover:text-indigo-300">
                         {record.analysis.title}
                       </span>
-                      <ChevronRight
-                        className="h-4 w-4 shrink-0 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-indigo-500"
-                        aria-hidden="true"
-                      />
+                      {isOpening ? (
+                        <Loader2
+                          className="h-4 w-4 shrink-0 animate-spin text-indigo-500"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <ChevronRight
+                          className="h-4 w-4 shrink-0 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-indigo-500"
+                          aria-hidden="true"
+                        />
+                      )}
                     </div>
 
                     {record.analysis.summary && (

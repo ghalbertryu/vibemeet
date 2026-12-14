@@ -1,0 +1,38 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Server-Only Access Architecture
+    // ===============================================================
+    //
+    // All direct client-side Firestore reads and writes are strictly
+    // denied. VibeMeet routes all Firestore data operations exclusively
+    // through Next.js server API routes using the Firebase Admin SDK,
+    // which verifies Firebase Auth ID tokens and enforces per-user
+    // ownership server-side before accessing Firestore.
+    //
+    // Note: The Firebase Admin SDK operates with privileged server
+    // credentials and bypasses client-side Security Rules.
+    //
+    // ===============================================================
+    // Server-Managed Collections (Assumed Data Model)
+    // ===============================================================
+    //
+    // - users/{userId}/meetings/{meetingId}
+    //     Meeting metadata, AI-generated summary, key points, decisions,
+    //     action items, speaker map, counts, and timestamps.
+    //
+    // - users/{userId}/meetings/{meetingId}/transcripts/main
+    //     Full meeting transcript text, language metadata, diarized
+    //     utterances, speaker names, and timestamps.
+    //
+    // ===============================================================
+
+    // Deny all direct client-side reads and writes on every path.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -20,6 +20,13 @@ import { RecentMeetingsPanel } from "@/components/RecentMeetingsPanel";
 import { SummaryPanel } from "@/components/SummaryPanel";
 import { TranscriptPanel } from "@/components/TranscriptPanel";
 import {
+  createUserMeetingApi,
+  deleteUserMeetingApi,
+  getUserMeetingDetailApi,
+  listUserMeetingsApi,
+  updateUserMeetingApi,
+} from "@/lib/meetings-api";
+import {
   deleteMeetingRecord,
   getRecordsServerSnapshot,
   getRecordsSnapshot,
@@ -36,6 +43,7 @@ import type {
   HealthStatus,
   MeetingAnalysis,
   MeetingRecord,
+  MeetingSummaryItem,
   TranscribeResponse,
   Utterance,
 } from "@/lib/types";
@@ -137,16 +145,70 @@ export function MeetingWorkspace() {
 
   const { user, authError, clearAuthError } = useAuth();
 
+  const [cloudState, setCloudState] = useState<{
+    uid: string | null;
+    items: MeetingSummaryItem[];
+  }>({ uid: null, items: [] });
+  const [openingRecordId, setOpeningRecordId] = useState<string | null>(null);
+
   const theme = useSyncExternalStore(
     subscribeTheme,
     getThemeSnapshot,
     getThemeServerSnapshot,
   );
-  const records = useSyncExternalStore(
+  const localRecords = useSyncExternalStore(
     subscribeRecords,
     getRecordsSnapshot,
     getRecordsServerSnapshot,
   );
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    const uid = user.uid;
+
+    listUserMeetingsApi(user)
+      .then((items) => {
+        if (!cancelled) {
+          setCloudState({ uid, items });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.error("[MeetingWorkspace] listUserMeetingsApi failed:", err);
+          setErrorMessage(
+            `無法載入雲端會議紀錄：${err instanceof Error ? err.message : String(err)}`,
+          );
+          setCloudState({ uid, items: [] });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
+  const isCloudSynced = Boolean(user);
+  const isLoadingCloudList = Boolean(user) && cloudState.uid !== user?.uid;
+
+  const displayRecords: MeetingSummaryItem[] = useMemo(() => {
+    if (user) {
+      return cloudState.uid === user.uid ? cloudState.items : [];
+    }
+    return localRecords.map((rec) => ({
+      id: rec.id,
+      createdAt: rec.createdAt,
+      fileName: rec.fileName,
+      durationSecs: rec.durationSecs,
+      languageCode: rec.transcript.languageCode,
+      speakerCount: new Set(rec.transcript.utterances.map((u) => u.speakerId))
+        .size,
+      utteranceCount: rec.transcript.utterances.length,
+      analysis: rec.analysis,
+      speakerMap: rec.speakerMap,
+      source: "local",
+    }));
+  }, [user, cloudState, localRecords]);
 
   const handleToggleTheme = () => {
     const nextTheme = theme === "dark" ? "light" : "dark";
@@ -249,17 +311,32 @@ export function MeetingWorkspace() {
         geminiData,
       );
 
-      const recordId = `meeting-${Date.now()}`;
-      const record: MeetingRecord = {
-        id: recordId,
-        createdAt: new Date().toISOString(),
-        fileName: selectedFile.name,
-        durationSecs: sttData.audioDurationSecs ?? null,
-        transcript: sttData,
-        analysis: geminiData,
-        speakerMap: initialSpeakerMap,
-      };
-      saveMeetingRecord(record);
+      let recordId: string;
+      if (user) {
+        const created = await createUserMeetingApi(user, {
+          fileName: selectedFile.name,
+          transcript: sttData,
+          analysis: geminiData,
+          speakerMap: initialSpeakerMap,
+        });
+        recordId = created.id;
+        setCloudState((prev) => ({
+          uid: user.uid,
+          items: [created.item, ...prev.items.filter((i) => i.id !== created.id)],
+        }));
+      } else {
+        recordId = `meeting-${Date.now()}`;
+        const record: MeetingRecord = {
+          id: recordId,
+          createdAt: new Date().toISOString(),
+          fileName: selectedFile.name,
+          durationSecs: sttData.audioDurationSecs ?? null,
+          transcript: sttData,
+          analysis: geminiData,
+          speakerMap: initialSpeakerMap,
+        };
+        saveMeetingRecord(record);
+      }
 
       setActiveRecordId(recordId);
       setAnalysis(geminiData);
@@ -304,17 +381,32 @@ export function MeetingWorkspace() {
         geminiData,
       );
 
-      const recordId = `meeting-${Date.now()}`;
-      const record: MeetingRecord = {
-        id: recordId,
-        createdAt: new Date().toISOString(),
-        fileName: "範例會議",
-        durationSecs: sampleTranscript.audioDurationSecs ?? 90,
-        transcript: sampleTranscript,
-        analysis: geminiData,
-        speakerMap: initialSpeakerMap,
-      };
-      saveMeetingRecord(record);
+      let recordId: string;
+      if (user) {
+        const created = await createUserMeetingApi(user, {
+          fileName: "範例會議",
+          transcript: sampleTranscript,
+          analysis: geminiData,
+          speakerMap: initialSpeakerMap,
+        });
+        recordId = created.id;
+        setCloudState((prev) => ({
+          uid: user.uid,
+          items: [created.item, ...prev.items.filter((i) => i.id !== created.id)],
+        }));
+      } else {
+        recordId = `meeting-${Date.now()}`;
+        const record: MeetingRecord = {
+          id: recordId,
+          createdAt: new Date().toISOString(),
+          fileName: "範例會議",
+          durationSecs: sampleTranscript.audioDurationSecs ?? 90,
+          transcript: sampleTranscript,
+          analysis: geminiData,
+          speakerMap: initialSpeakerMap,
+        };
+        saveMeetingRecord(record);
+      }
 
       setActiveRecordId(recordId);
       setAnalysis(geminiData);
@@ -331,22 +423,102 @@ export function MeetingWorkspace() {
     }
   };
 
-  const handleSelectRecord = (record: MeetingRecord) => {
+  const handleSelectRecord = async (item: MeetingSummaryItem) => {
     handleFileSelect(null);
     setErrorMessage(null);
     setStatusMessage("");
     setActiveTime(0);
-    setActiveRecordId(record.id);
-    setTranscriptData(record.transcript);
-    setAnalysis(record.analysis);
-    setSpeakerMap(record.speakerMap);
+
+    if (item.source === "cloud" && user) {
+      setOpeningRecordId(item.id);
+      try {
+        const { meeting, transcript } = await getUserMeetingDetailApi(user, item.id);
+        setActiveRecordId(meeting.id);
+        setTranscriptData(
+          transcript ?? {
+            languageCode: meeting.languageCode,
+            languageProbability: 1,
+            audioDurationSecs: meeting.durationSecs ?? undefined,
+            text: "",
+            utterances: [],
+            speakerNames: {},
+          },
+        );
+        setAnalysis(meeting.analysis);
+        setSpeakerMap(meeting.speakerMap);
+        setStage("done");
+      } catch (error) {
+        console.error("[MeetingWorkspace] Failed to load cloud meeting detail:", error);
+        const message =
+          error instanceof Error ? error.message : "讀取雲端逐字稿失敗。";
+        setErrorMessage(message);
+      } finally {
+        setOpeningRecordId(null);
+      }
+      return;
+    }
+
+    const localRec = localRecords.find((r) => r.id === item.id);
+    if (!localRec) return;
+    setActiveRecordId(localRec.id);
+    setTranscriptData(localRec.transcript);
+    setAnalysis(localRec.analysis);
+    setSpeakerMap(localRec.speakerMap);
     setStage("done");
   };
 
-  const handleDeleteRecord = (id: string) => {
-    deleteMeetingRecord(id);
-    if (activeRecordId === id) {
-      handleBackToDashboard();
+  const handleDeleteRecord = async (id: string) => {
+    try {
+      if (user) {
+        await deleteUserMeetingApi(user, id);
+        setCloudState((prev) => ({
+          uid: user.uid,
+          items: prev.items.filter((i) => i.id !== id),
+        }));
+      } else {
+        deleteMeetingRecord(id);
+      }
+      if (activeRecordId === id) {
+        handleBackToDashboard();
+      }
+    } catch (error) {
+      console.error("[MeetingWorkspace] handleDeleteRecord error:", error);
+      const message =
+        error instanceof Error ? error.message : "刪除會議紀錄失敗。";
+      setErrorMessage(message);
+    }
+  };
+
+  const persistActiveMeetingUpdate = (updates: {
+    analysis?: MeetingAnalysis;
+    speakerMap?: Record<string, string>;
+  }) => {
+    if (!activeRecordId) return;
+    if (user) {
+      setCloudState((prev) => ({
+        uid: user.uid,
+        items: prev.items.map((item) =>
+          item.id === activeRecordId
+            ? {
+                ...item,
+                ...(updates.analysis ? { analysis: updates.analysis } : {}),
+                ...(updates.speakerMap ? { speakerMap: updates.speakerMap } : {}),
+              }
+            : item,
+        ),
+      }));
+      updateUserMeetingApi(user, activeRecordId, updates).catch((err) => {
+        console.error("[MeetingWorkspace] Server meeting update failed:", err);
+        setErrorMessage(
+          `雲端同步失敗：${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+    } else {
+      updateMeetingRecord(activeRecordId, (rec) => ({
+        ...rec,
+        ...(updates.analysis ? { analysis: updates.analysis } : {}),
+        ...(updates.speakerMap ? { speakerMap: updates.speakerMap } : {}),
+      }));
     }
   };
 
@@ -362,12 +534,7 @@ export function MeetingWorkspace() {
         speakerMap,
       );
       setAnalysis(geminiData);
-      if (activeRecordId) {
-        updateMeetingRecord(activeRecordId, (rec) => ({
-          ...rec,
-          analysis: geminiData,
-        }));
-      }
+      persistActiveMeetingUpdate({ analysis: geminiData });
     } catch (error) {
       console.error("[MeetingWorkspace] handleRegenerateSummary error:", error);
       const message =
@@ -396,13 +563,10 @@ export function MeetingWorkspace() {
       setAnalysis(nextAnalysis);
     }
 
-    if (activeRecordId) {
-      updateMeetingRecord(activeRecordId, (rec) => ({
-        ...rec,
-        speakerMap: nextSpeakerMap,
-        ...(nextAnalysis ? { analysis: nextAnalysis } : {}),
-      }));
-    }
+    persistActiveMeetingUpdate({
+      speakerMap: nextSpeakerMap,
+      ...(nextAnalysis ? { analysis: nextAnalysis } : {}),
+    });
   };
 
   const handleSeekAudio = (seconds: number) => {
@@ -423,12 +587,7 @@ export function MeetingWorkspace() {
       ),
     };
     setAnalysis(nextAnalysis);
-    if (activeRecordId) {
-      updateMeetingRecord(activeRecordId, (rec) => ({
-        ...rec,
-        analysis: nextAnalysis,
-      }));
-    }
+    persistActiveMeetingUpdate({ analysis: nextAnalysis });
   };
 
   const handleAddActionItem = (
@@ -452,12 +611,7 @@ export function MeetingWorkspace() {
       ],
     };
     setAnalysis(nextAnalysis);
-    if (activeRecordId) {
-      updateMeetingRecord(activeRecordId, (rec) => ({
-        ...rec,
-        analysis: nextAnalysis,
-      }));
-    }
+    persistActiveMeetingUpdate({ analysis: nextAnalysis });
   };
 
   const handleDownloadMarkdown = () => {
@@ -611,25 +765,45 @@ export function MeetingWorkspace() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
-        {/* Missing API Key Warning */}
-        {health && (!health.hasElevenLabsKey || !health.hasGeminiKey) && (
+        {/* Missing API Key / Firebase Admin Warning */}
+        {health &&
+          (!health.hasElevenLabsKey ||
+            !health.hasGeminiKey ||
+            (Boolean(user) && !health.hasFirebaseAdmin)) && (
           <div
             role="alert"
             className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
           >
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
             <div>
-              <p className="font-semibold">尚未完成 API Key 設定</p>
+              <p className="font-semibold">尚未完成環境變數設定</p>
               <p className="mt-0.5 text-xs leading-relaxed opacity-90">
-                請編輯專案根目錄的{" "}
+                請檢查專案根目錄的{" "}
                 <code className="rounded bg-amber-200/60 px-1 py-0.5 font-mono dark:bg-amber-900/60">
                   .env.local
                 </code>
-                ，填入{" "}
-                {!health.hasElevenLabsKey && <code>ELEVENLABS_API_KEY</code>}
-                {!health.hasElevenLabsKey && !health.hasGeminiKey && " 與 "}
-                {!health.hasGeminiKey && <code>GEMINI_API_KEY</code>}
-                ，儲存後重新啟動{" "}
+                ：
+                {!health.hasElevenLabsKey && (
+                  <>
+                    {" "}
+                    缺少 <code>ELEVENLABS_API_KEY</code>
+                  </>
+                )}
+                {!health.hasGeminiKey && (
+                  <>
+                    {" "}
+                    缺少 <code>GEMINI_API_KEY</code>
+                  </>
+                )}
+                {Boolean(user) && !health.hasFirebaseAdmin && (
+                  <>
+                    {" "}
+                    缺少 Firebase Admin 憑證（<code>GOOGLE_APPLICATION_CREDENTIALS</code> 或{" "}
+                    <code>FIREBASE_ADMIN_CLIENT_EMAIL</code> /{" "}
+                    <code>FIREBASE_ADMIN_PRIVATE_KEY</code>）
+                  </>
+                )}
+                ，設定後請重新啟動{" "}
                 <code className="rounded bg-amber-200/60 px-1 py-0.5 font-mono dark:bg-amber-900/60">
                   npm run dev
                 </code>
@@ -711,7 +885,10 @@ export function MeetingWorkspace() {
               </p>
             </div>
 
-            <DashboardStats records={records} />
+            <DashboardStats
+              records={displayRecords}
+              isCloudSynced={isCloudSynced}
+            />
 
             <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
               <div className="lg:col-span-7">
@@ -733,7 +910,10 @@ export function MeetingWorkspace() {
               </div>
               <div className="lg:col-span-5">
                 <RecentMeetingsPanel
-                  records={records}
+                  records={displayRecords}
+                  isCloudSynced={isCloudSynced}
+                  isLoadingList={isLoadingCloudList}
+                  openingRecordId={openingRecordId}
                   onSelectRecord={handleSelectRecord}
                   onDeleteRecord={handleDeleteRecord}
                 />

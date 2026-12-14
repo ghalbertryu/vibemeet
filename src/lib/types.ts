@@ -54,6 +54,20 @@ export interface MeetingAnalysis {
 export interface HealthStatus {
   hasElevenLabsKey: boolean;
   hasGeminiKey: boolean;
+  hasFirebaseAdmin: boolean;
+}
+
+export interface MeetingSummaryItem {
+  id: string;
+  createdAt: string;
+  fileName: string | null;
+  durationSecs: number | null;
+  languageCode: string;
+  speakerCount: number;
+  utteranceCount: number;
+  analysis: MeetingAnalysis;
+  speakerMap: Record<string, string>;
+  source: "cloud" | "local";
 }
 
 export interface MeetingRecord {

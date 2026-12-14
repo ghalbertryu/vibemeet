@@ -1,10 +1,11 @@
 "use client";
 
 import { Clock, FileAudio, ListTodo } from "lucide-react";
-import type { MeetingRecord } from "@/lib/types";
+import type { MeetingSummaryItem } from "@/lib/types";
 
 interface DashboardStatsProps {
-  records: MeetingRecord[];
+  records: MeetingSummaryItem[];
+  isCloudSynced: boolean;
 }
 
 function formatTotalDuration(totalSeconds: number): string {
@@ -22,7 +23,7 @@ function formatTotalDuration(totalSeconds: number): string {
   return `${secs} 秒`;
 }
 
-export function DashboardStats({ records }: DashboardStatsProps) {
+export function DashboardStats({ records, isCloudSynced }: DashboardStatsProps) {
   const totalMeetings = records.length;
 
   let totalActions = 0;
@@ -64,8 +65,12 @@ export function DashboardStats({ records }: DashboardStatsProps) {
         </div>
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
           {totalMeetings > 0
-            ? "所有紀錄皆已保存在本機瀏覽器"
-            : "上傳錄音即可建立第一筆紀錄"}
+            ? isCloudSynced
+              ? "已加密隔離並雲端同步至您的 Firestore"
+              : "目前保存在本機瀏覽器（登入可雲端同步）"
+            : isCloudSynced
+              ? "上傳錄音即可自動儲存至您的雲端空間"
+              : "上傳錄音即可建立第一筆紀錄"}
         </p>
       </div>
 
