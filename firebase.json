@@ -1,0 +1,14 @@
+{
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "VibeMeet",
+        "supportEmail": "dgx.albert@gmail.com",
+        "authorizedRedirectUris": [
+          "https://vibemeet-be8bf.firebaseapp.com/__/auth/handler",
+          "http://localhost:3000"
+        ]
+      }
+    }
+  }
+}

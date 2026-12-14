@@ -10,8 +10,11 @@ import {
   Mic,
   Moon,
   Sun,
+  X,
 } from "lucide-react";
 import { AudioUploadCard } from "@/components/AudioUploadCard";
+import { AuthControls } from "@/components/AuthControls";
+import { useAuth } from "@/components/AuthProvider";
 import { DashboardStats } from "@/components/DashboardStats";
 import { RecentMeetingsPanel } from "@/components/RecentMeetingsPanel";
 import { SummaryPanel } from "@/components/SummaryPanel";
@@ -131,6 +134,8 @@ export function MeetingWorkspace() {
   const previewUrlRef = useRef<string | null>(null);
   const [activeTime, setActiveTime] = useState(0);
   const [copiedMarkdown, setCopiedMarkdown] = useState(false);
+
+  const { user, authError, clearAuthError } = useAuth();
 
   const theme = useSyncExternalStore(
     subscribeTheme,
@@ -599,6 +604,8 @@ export function MeetingWorkspace() {
                 </button>
               </>
             )}
+
+            <AuthControls />
           </div>
         </div>
       </header>
@@ -629,6 +636,30 @@ export function MeetingWorkspace() {
                 。
               </p>
             </div>
+          </div>
+        )}
+
+        {/* Auth Error Alert */}
+        {authError && (
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-3 rounded-xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-900 dark:border-rose-800/70 dark:bg-rose-950/40 dark:text-rose-200"
+          >
+            <div className="flex items-start gap-3">
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+              <div>
+                <p className="font-semibold">帳號登入提示</p>
+                <p className="mt-0.5 text-xs leading-relaxed">{authError}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={clearAuthError}
+              aria-label="關閉登入錯誤提示"
+              className="rounded-lg p-1 text-rose-700 transition hover:bg-rose-100 dark:text-rose-300 dark:hover:bg-rose-900/50"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
           </div>
         )}
 
@@ -671,7 +702,9 @@ export function MeetingWorkspace() {
           <div className="space-y-6">
             <div>
               <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-                會議總覽
+                {user
+                  ? `歡迎回來，${user.displayName || user.email}`
+                  : "會議總覽"}
               </h2>
               <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
                 掌握所有會議統計與待辦進度，或立即上傳新錄音產出逐字稿與摘要。
