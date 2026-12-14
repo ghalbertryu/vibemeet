@@ -55,3 +55,13 @@ export interface HealthStatus {
   hasElevenLabsKey: boolean;
   hasGeminiKey: boolean;
 }
+
+export interface MeetingRecord {
+  id: string;
+  createdAt: string;
+  fileName: string | null;
+  durationSecs: number | null;
+  transcript: TranscribeResponse;
+  analysis: MeetingAnalysis;
+  speakerMap: Record<string, string>;
+}
