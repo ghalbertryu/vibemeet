@@ -26,6 +26,35 @@ import type {
 
 type PipelineStage = "idle" | "transcribing" | "summarizing" | "done" | "error";
 
+async function parseApiResponse<T>(res: Response, endpoint: string): Promise<T> {
+  const rawText = await res.text();
+  let parsed: (T & { error?: string }) | null = null;
+  if (rawText) {
+    try {
+      parsed = JSON.parse(rawText) as T & { error?: string };
+    } catch (parseErr) {
+      console.error(`[${endpoint}] Non-JSON response (HTTP ${res.status}):`, {
+        status: res.status,
+        rawText,
+        parseErr,
+      });
+      throw new Error(`伺服器回傳非 JSON 格式（HTTP ${res.status}）`);
+    }
+  }
+
+  if (!res.ok) {
+    console.error(`[${endpoint}] Request failed (HTTP ${res.status}):`, parsed ?? rawText);
+    throw new Error(parsed?.error || `請求失敗（HTTP ${res.status}）`);
+  }
+
+  if (!parsed) {
+    console.error(`[${endpoint}] Empty response body (HTTP ${res.status})`);
+    throw new Error(`伺服器回傳空白內容（HTTP ${res.status}）`);
+  }
+
+  return parsed;
+}
+
 export function MeetingWorkspace() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -52,9 +81,12 @@ export function MeetingWorkspace() {
 
   useEffect(() => {
     fetch("/api/health")
-      .then((res) => res.json())
-      .then((data: HealthStatus) => setHealth(data))
-      .catch(() => setHealth(null));
+      .then((res) => parseApiResponse<HealthStatus>(res, "/api/health"))
+      .then((data) => setHealth(data))
+      .catch((err) => {
+        console.error("[MeetingWorkspace] /api/health failed:", err);
+        setHealth(null);
+      });
   }, []);
 
   useEffect(() => {
@@ -115,11 +147,7 @@ export function MeetingWorkspace() {
       }),
     });
 
-    const data = (await res.json()) as MeetingAnalysis & { error?: string };
-    if (!res.ok) {
-      throw new Error(data.error || "會議摘要生成失敗");
-    }
-    return data;
+    return parseApiResponse<MeetingAnalysis>(res, "/api/summarize");
   };
 
   const handleProcessAudio = async () => {
@@ -139,12 +167,10 @@ export function MeetingWorkspace() {
         body: formData,
       });
 
-      const sttData = (await sttRes.json()) as TranscribeResponse & {
-        error?: string;
-      };
-      if (!sttRes.ok) {
-        throw new Error(sttData.error || "語音轉文字失敗");
-      }
+      const sttData = await parseApiResponse<TranscribeResponse>(
+        sttRes,
+        "/api/transcribe",
+      );
 
       setTranscriptData(sttData);
       setStage("summarizing");
@@ -161,6 +187,7 @@ export function MeetingWorkspace() {
       setStage("done");
       setStatusMessage("處理完成！已產出逐字稿、會議摘要與待辦事項。");
     } catch (error) {
+      console.error("[MeetingWorkspace] handleProcessAudio error:", error);
       const message =
         error instanceof Error ? error.message : "處理過程發生未預期錯誤。";
       setErrorMessage(message);
@@ -196,6 +223,7 @@ export function MeetingWorkspace() {
       setStage("done");
       setStatusMessage("範例會議摘要已完成！");
     } catch (error) {
+      console.error("[MeetingWorkspace] handleRunSample error:", error);
       const message =
         error instanceof Error ? error.message : "呼叫 Gemini API 失敗。";
       setErrorMessage(message);
@@ -217,6 +245,7 @@ export function MeetingWorkspace() {
       );
       setAnalysis(geminiData);
     } catch (error) {
+      console.error("[MeetingWorkspace] handleRegenerateSummary error:", error);
       const message =
         error instanceof Error ? error.message : "重新生成摘要失敗。";
       setErrorMessage(message);
@@ -244,7 +273,9 @@ export function MeetingWorkspace() {
     const el = audioRef.current;
     if (!el) return;
     el.currentTime = seconds;
-    el.play().catch(() => {});
+    el.play().catch((err) => {
+      console.warn("[MeetingWorkspace] Audio play() failed:", err);
+    });
   };
 
   const handleToggleActionItem = (id: string) => {

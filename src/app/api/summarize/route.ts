@@ -17,6 +17,7 @@ const VALID_PRIORITIES = new Set<ActionPriority>(["high", "medium", "low"]);
 export async function POST(request: Request) {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
+    console.error("[POST /api/summarize] Missing GEMINI_API_KEY in environment.");
     return NextResponse.json(
       { error: "尚未設定 GEMINI_API_KEY，請先在 .env.local 填入並重啟開發伺服器。" },
       { status: 500 },
@@ -26,7 +27,8 @@ export async function POST(request: Request) {
   let body: SummarizeRequestBody;
   try {
     body = (await request.json()) as SummarizeRequestBody;
-  } catch {
+  } catch (err) {
+    console.error("[POST /api/summarize] Invalid JSON request body:", err);
     return NextResponse.json({ error: "無效的 JSON 請求內容。" }, { status: 400 });
   }
 
@@ -34,6 +36,7 @@ export async function POST(request: Request) {
   const fullText = typeof body.fullText === "string" ? body.fullText.trim() : "";
 
   if (utterances.length === 0 && !fullText) {
+    console.error("[POST /api/summarize] Missing utterances and fullText.");
     return NextResponse.json(
       { error: "缺少逐字稿內容，無法進行會議摘要。" },
       { status: 400 },
@@ -140,6 +143,7 @@ export async function POST(request: Request) {
     });
 
     if (!response.text) {
+      console.error("[POST /api/summarize] Gemini returned empty response.text:", response);
       return NextResponse.json(
         { error: "Gemini 未回傳有效內容，請稍後重試。" },
         { status: 502 },
@@ -204,7 +208,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json(analysis);
   } catch (error) {
-    console.error("[/api/summarize] Gemini error:", error);
+    console.error("[POST /api/summarize] Gemini error:", error);
     const message =
       error instanceof Error ? error.message : "呼叫 Gemini API 時發生未知錯誤。";
     return NextResponse.json(

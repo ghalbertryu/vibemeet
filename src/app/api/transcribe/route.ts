@@ -30,6 +30,7 @@ function resolveAudioContentType(file: File): string {
 export async function POST(request: Request) {
   const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
   if (!apiKey) {
+    console.error("[POST /api/transcribe] Missing ELEVENLABS_API_KEY in environment.");
     return NextResponse.json(
       { error: "尚未設定 ELEVENLABS_API_KEY，請先在 .env.local 填入並重啟開發伺服器。" },
       { status: 500 },
@@ -39,7 +40,8 @@ export async function POST(request: Request) {
   let formData: FormData;
   try {
     formData = await request.formData();
-  } catch {
+  } catch (err) {
+    console.error("[POST /api/transcribe] Failed to parse formData:", err);
     return NextResponse.json(
       { error: "無法解析上傳的表單資料，請確認檔案格式與大小是否正確。" },
       { status: 400 },
@@ -48,6 +50,7 @@ export async function POST(request: Request) {
 
   const file = formData.get("file");
   if (!(file instanceof File) || file.size === 0) {
+    console.error("[POST /api/transcribe] Missing or empty file field in formData.");
     return NextResponse.json(
       { error: "請選擇有效的會議錄音或影片檔案。" },
       { status: 400 },
@@ -95,6 +98,7 @@ export async function POST(request: Request) {
     });
 
     if (!("words" in result)) {
+      console.error("[POST /api/transcribe] Unexpected response shape (missing words):", result);
       return NextResponse.json(
         { error: "ElevenLabs 回傳非預期的多聲道或非同步格式，MVP 目前僅支援單軌同步回傳。" },
         { status: 502 },
@@ -131,7 +135,13 @@ export async function POST(request: Request) {
 
     return NextResponse.json(payload);
   } catch (error) {
-    console.error("[/api/transcribe] ElevenLabs error:", error);
+    console.error("[POST /api/transcribe] ElevenLabs error:", {
+      filename: file.name,
+      size: file.size,
+      contentType: resolveAudioContentType(file),
+      modelId,
+      error,
+    });
     const message =
       error instanceof Error ? error.message : "呼叫 ElevenLabs API 時發生未知錯誤。";
     return NextResponse.json(
