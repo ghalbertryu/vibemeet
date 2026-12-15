@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
 import {
   AlertCircle,
   ArrowLeft,
   Check,
+  Crown,
   Download,
   FileText,
   Mic,
@@ -19,6 +21,7 @@ import { DashboardStats } from "@/components/DashboardStats";
 import { RecentMeetingsPanel } from "@/components/RecentMeetingsPanel";
 import { SummaryPanel } from "@/components/SummaryPanel";
 import { TranscriptPanel } from "@/components/TranscriptPanel";
+import { getBillingStatusApi } from "@/lib/billing-api";
 import {
   createUserMeetingApi,
   deleteUserMeetingApi,
@@ -149,6 +152,10 @@ export function MeetingWorkspace() {
     uid: string | null;
     items: MeetingSummaryItem[];
   }>({ uid: null, items: [] });
+  const [proStatusState, setProStatusState] = useState<{
+    uid: string | null;
+    isPro: boolean;
+  }>({ uid: null, isPro: false });
   const [openingRecordId, setOpeningRecordId] = useState<string | null>(null);
 
   const theme = useSyncExternalStore(
@@ -188,7 +195,30 @@ export function MeetingWorkspace() {
     };
   }, [user]);
 
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    const uid = user.uid;
+
+    getBillingStatusApi(user)
+      .then((res) => {
+        if (!cancelled) {
+          setProStatusState({ uid, isPro: res.isPro });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.warn("[MeetingWorkspace] getBillingStatusApi failed:", err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
   const isCloudSynced = Boolean(user);
+  const isProMember = Boolean(user) && proStatusState.uid === user?.uid && proStatusState.isPro;
   const isLoadingCloudList = Boolean(user) && cloudState.uid !== user?.uid;
 
   const displayRecords: MeetingSummaryItem[] = useMemo(() => {
@@ -758,6 +788,18 @@ export function MeetingWorkspace() {
                 </button>
               </>
             )}
+
+            <Link
+              href="/pricing"
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                isProMember
+                  ? "border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-700/70 dark:bg-amber-950/60 dark:text-amber-300"
+                  : "border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
+              }`}
+            >
+              <Crown className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{isProMember ? "Pro 會員" : "升級 Pro"}</span>
+            </Link>
 
             <AuthControls />
           </div>
