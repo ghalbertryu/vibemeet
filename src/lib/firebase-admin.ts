@@ -23,18 +23,38 @@ function buildAdminApp(): App {
   const rawServiceAccountJson =
     process.env.FIREBASE_ADMIN_SERVICE_ACCOUNT_JSON?.trim();
   if (rawServiceAccountJson) {
-    const parsed = JSON.parse(rawServiceAccountJson) as ServiceAccount;
+    const normalizedJson =
+      (rawServiceAccountJson.startsWith('"') && rawServiceAccountJson.endsWith('"')) ||
+      (rawServiceAccountJson.startsWith("'") && rawServiceAccountJson.endsWith("'"))
+        ? rawServiceAccountJson.slice(1, -1)
+        : rawServiceAccountJson;
+
+    let parsed: ServiceAccount & { project_id?: string };
+    try {
+      parsed = JSON.parse(normalizedJson) as ServiceAccount & {
+        project_id?: string;
+      };
+    } catch (err) {
+      throw new Error(
+        `FIREBASE_ADMIN_SERVICE_ACCOUNT_JSON 解析失敗，請確認貼上的是完整 JSON 內容：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
     return initializeApp({
       credential: cert(parsed),
-      projectId: parsed.projectId || PROJECT_ID,
+      projectId: parsed.projectId || parsed.project_id || PROJECT_ID,
     });
   }
 
   const clientEmail = process.env.FIREBASE_ADMIN_CLIENT_EMAIL?.trim();
-  const privateKey = process.env.FIREBASE_ADMIN_PRIVATE_KEY?.replace(
-    /\\n/g,
-    "\n",
-  );
+  const rawPrivateKey = process.env.FIREBASE_ADMIN_PRIVATE_KEY?.trim();
+  const unquotedPrivateKey =
+    rawPrivateKey &&
+    ((rawPrivateKey.startsWith('"') && rawPrivateKey.endsWith('"')) ||
+      (rawPrivateKey.startsWith("'") && rawPrivateKey.endsWith("'")))
+      ? rawPrivateKey.slice(1, -1)
+      : rawPrivateKey;
+  const privateKey = unquotedPrivateKey?.replace(/\\n/g, "\n");
   if (clientEmail && privateKey) {
     return initializeApp({
       credential: cert({
